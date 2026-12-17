@@ -8,19 +8,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-0b9.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](pyproject.toml)
 
-Most personal agents can produce a reflection. Few can answer the harder questions:
+**QuietLoop** is a local-first Python toolkit and [Hermes Agent](https://hermes-agent.nousresearch.com/) skill that turns structured agent reflections into idempotent, receipt-backed proposals and bounded local changes.
 
-- *Was there a real action, or only an eloquent summary?*
-- *Did we already process this exact issue?*
-- *Who authorized the change?*
-- *Can we recover it?*
-- *Did anything improve for the person using the agent?*
-
-**QuietLoop** is a small, local-first toolkit and [Hermes Agent](https://hermes-agent.nousresearch.com/) skill for answering those questions with receipts instead of vibes.
-
-It does not claim unrestricted self-improvement. It gives you a safer primitive: a private, idempotent, evidence-driven loop for turning an explicitly stated problem into a bounded and reviewable change.
-
-## The promise
+## Architecture
 
 ```text
    private observation
@@ -29,7 +19,7 @@ It does not claim unrestricted self-improvement. It gives you a safer primitive:
   explicit structured action ── no action / already receipted ──► sleep
            │
            ▼
-  deterministic gate ──► isolated proposal (never live mutation)
+  deterministic gate ──► isolated proposal (staged, never live)
                                       │
                                       ▼
                               human local approval
@@ -41,34 +31,19 @@ It does not claim unrestricted self-improvement. It gives you a safer primitive:
                         independent outcome verification
 ```
 
-**QuietLoop is local by default.** The core package makes no network calls, does not discover your Hermes installation, does not read chat databases, and does not scan account/token caches.
+## Components
 
-## Why this exists
-
-It started as a real operational problem in a personal agent built collaboratively by **zealx × NOVA**: daily reflection had become costly, the “optimizer” could repeat a rejected idea forever, memory tools were adding more context than value, and a notification could disappear when a messaging provider lost reply context.
-
-The useful parts are open-sourced here. The private operational data, account adapters, and machine-specific logic are not.
-
-## What is included
-
-- **Structured action parser** — extracts only explicit action items, in English or Chinese.
-- **Receipt-aware gate** — avoids repeated model calls when an immutable source/action pair already has a final decision.
-- **Local state primitives** — atomic JSON plus inter-process file locking.
-- **Redaction layer** — removes common secrets, email addresses, home paths, long IDs, and bearer strings from short diagnostics.
+- **Structured action parser** — extracts explicit action items in English or Chinese.
+- **Receipt-aware gate** — skips repeated model calls when a source/action pair already has a final decision.
+- **Local state primitives** — atomic JSON persistence with inter-process POSIX file locking.
+- **Redaction layer** — strips common secrets, emails, home paths, long IDs, and bearer tokens from diagnostics.
 - **Retry queue** — idempotent, redacted pending-delivery events with explicit acknowledgement.
-- **Bounded apply primitive** — disabled unless a local reviewer approves an exact proposal. Defaults refuse code, shell, new files, path traversal, symlinks, stale preimages, and oversized writes.
-- **Hermes skill** — a concise operational guide in [`SKILL.md`](SKILL.md), with integration contracts rather than private implementation details.
+- **Bounded apply primitive** — applies human-approved proposals to allowlisted config/doc files with SHA-256 preimage verification and backup.
+- **Hermes skill** — standalone Markdown operational guide in [`SKILL.md`](SKILL.md).
 
-## What is intentionally not included
+## Quick Start
 
-- Any real chat messages, user IDs, account IDs, tokens, databases, cron outputs, backups, or reflection archives.
-- Network delivery clients, telemetry, or hidden provider calls.
-- Arbitrary code execution or LLM-authorized self-modification.
-- A promise that a receipt equals a successful user outcome.
-
-## Quick start
-
-Requirements: Python **3.11+** and a POSIX file-lock backend (Linux/macOS are the intended targets).
+Requires Python **3.11+** on Linux or macOS (POSIX file locking).
 
 ```bash
 git clone https://github.com/zealxz/quietloop.git
@@ -78,7 +53,7 @@ uv pip install -e '.[dev]'
 pytest
 ```
 
-Use the included synthetic reflection:
+Run the gate against the included sample reflection:
 
 ```bash
 mkdir -p /tmp/quietloop-receipts
@@ -88,17 +63,11 @@ quietloop gate \
 # {"wakeAgent": true, "reason": "unresolved_system_action", "action_id": "delivery-summary"}
 ```
 
-A final receipt makes the same source/action pair quiet:
+Once a final receipt exists for the same `action_id` and `source_digest`, subsequent runs stay quiet (see [`tests/test_gate.py`](tests/test_gate.py) for a full receipt example).
 
-```bash
-# Use a local JSON receipt with action_id=delivery-summary and the source_digest
-# emitted/derived for the exact reflection. See tests/test_gate.py for a full,
-# synthetic example.
-```
+### Install the Hermes Skill
 
-### Install the Hermes skill
-
-The skill is plain Markdown. Review it first, then install only the skill and its references:
+Install only the skill markdown and references into `~/.hermes/skills/quietloop/`:
 
 ```bash
 mkdir -p ~/.hermes/skills/quietloop
@@ -110,11 +79,9 @@ rsync -a --delete \
   ./ ~/.hermes/skills/quietloop/
 ```
 
-The Python package and Hermes skill are deliberately separable. The skill describes a safe process; the package implements portable, testable primitives.
+## Reflection Format
 
-## A minimal reflection format
-
-QuietLoop executes no prose. Only a clear list item with an explicit status is eligible:
+Only explicit list items carrying a recognized status (`pending-system`, `pending-automation`, `pending-auto`) enter the action gate:
 
 ```markdown
 ## Action loop
@@ -124,13 +91,9 @@ QuietLoop executes no prose. Only a clear list item with an explicit status is e
    verification: a synthetic retry succeeds and emits no private content.
 ```
 
-Recognized status values include `pending-system`, `pending-automation`, and `pending-auto`. All other text remains observation.
+## Apply Guardrails
 
-## Safe application model
-
-The built-in apply primitive is intentionally narrow:
-
-| Guardrail | Default behavior |
+| Guardrail | Default Behavior |
 | --- | --- |
 | Approval | Required for the exact proposal ID |
 | Target | Existing regular file under `config/` or `docs/` |
@@ -141,30 +104,17 @@ The built-in apply primitive is intentionally narrow:
 | Write budget | 8 KiB replacement maximum |
 | Recovery | Local backup and immutable receipt |
 
-If your use case needs more power, extend policy cautiously and add an independent test. Do **not** turn off the checks to make a demo look autonomous.
+## Hermes Notification Recovery
 
-## Hermes and notification recovery
+Core QuietLoop has zero messaging dependencies. Provider adapters implement delivery recovery under this contract:
 
-The core package has no messaging dependency. For a Hermes deployment, use a separate adapter that follows this contract:
+1. A failed delivery writes one redacted local event.
+2. Operators choose whether a fallback channel receives a summary.
+3. Renewed provider send capability is passed as a boolean (`context_available`), keeping tokens outside core APIs.
+4. At most one compact summary is emitted per event.
+5. The queue event is acknowledged only after delivery succeeds.
 
-1. A failed delivery writes one **redacted** local event and sends nothing else by default.
-2. The operator decides whether another channel may receive a summary.
-3. A fresh provider context is represented as a boolean capability, never by exposing a token.
-4. The adapter emits at most one compact summary.
-5. The queue is acknowledged only after the scheduler records delivery success.
-
-See [`references/hermes-integration.md`](references/hermes-integration.md) and [`docs/data-flow.md`](docs/data-flow.md).
-
-## Threat model and privacy
-
-Read these before connecting QuietLoop to real work:
-
-- [Privacy promise](PRIVACY.md)
-- [Security policy](SECURITY.md)
-- [Threat model](docs/threat-model.md)
-- [Data-flow boundaries](docs/data-flow.md)
-
-The headline: **minimize what enters the loop; never treat redaction as permission to collect everything.**
+Details: [`references/hermes-integration.md`](references/hermes-integration.md) · [`docs/data-flow.md`](docs/data-flow.md).
 
 ## Development
 
@@ -175,16 +125,20 @@ ruff check .
 python -m build
 ```
 
-The test suite uses only temporary directories and synthetic data. CI runs Python 3.11 and 3.12, linting, tests, build verification, and secret scanning.
-
 ## Roadmap
 
-- [ ] Explicit Hermes adapter protocol with synthetic contract tests
+- [ ] Explicit Hermes adapter protocol with contract tests
 - [ ] Consent-aware notification adapter examples
 - [ ] Receipt signer interface for multi-operator deployments
 - [ ] Benchmarks measuring reflection cost versus verified outcomes
 
-No roadmap item will add telemetry, automatic chat-store discovery, or unrestricted code mutation.
+## Boundaries, Privacy & Security
+
+- [Scope & boundaries](docs/BOUNDARIES.md)
+- [Privacy promise](PRIVACY.md)
+- [Security policy](SECURITY.md)
+- [Threat model](docs/threat-model.md)
+- [Data-flow boundaries](docs/data-flow.md)
 
 ## Star History
 
@@ -196,12 +150,8 @@ No roadmap item will add telemetry, automatic chat-store discovery, or unrestric
  </picture>
 </a>
 
-## Contributing
+## Contributing & Credits
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [the code of conduct](CODE_OF_CONDUCT.md). Small tests that disprove a safety claim are especially welcome.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-## Credits
-
-QuietLoop was created collaboratively by **[zealx](https://github.com/zealxz) × NOVA**. See [AUTHORS.md](AUTHORS.md).
-
-Released under the [MIT License](LICENSE).
+Created by **[zealx](https://github.com/zealxz) × NOVA** ([AUTHORS.md](AUTHORS.md)). Licensed under [MIT](LICENSE).
